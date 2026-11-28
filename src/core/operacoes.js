@@ -8,6 +8,7 @@ const zip = require('./zip');
 const github = require('./github');
 const mods = require('./mods');
 const { diff3Merge } = require('node-diff3');
+const traducao = require('./traducao');
 
 const sha256 = dados => crypto.createHash('sha256').update(dados).digest('hex');
 const sha256Arquivo = arq => new Promise((ok, erro) => {
@@ -141,21 +142,6 @@ function textoDosConflitos(lista) {
     ...c.blocos.flatMap((b, i) => [`--- Bloco ${i + 1} de ${c.totalBlocos} ---`, ...sec(`ORIGINAL (linha ${b.linhaOriginal})`, b.original), ...sec(`VOCÊ (linha ${b.linhaSua} do seu arquivo)`, b.seu), ...sec(`AUTOR (linha ${b.linhaAutor} da versão nova)`, b.autor), '']), '']).join('\r\n');
 }
 
-// chaves de texto de um arquivo de traducao: <text name="x"> ou <e k="x">
-const chaves = b => new Set([...mods.texto(b).matchAll(/<(?:text\s+name|e\s+k)\s*=\s*"([^"]+)"/g)].map(m => m[1]));
-// textos que existem na traducao de referencia (en) do pacote novo e faltam na sua traducao BR
-function traducoesFaltando(preparado) {
-  const faltando = [];
-  for (const [n, d] of preparado) {
-    if (!mods.RE_BR.test(n)) continue;
-    const ref = [...preparado.keys()].find(x => x.toLowerCase() === n.toLowerCase().replace(/([_-])br\.xml$/, '$1en.xml'));
-    if (!ref) continue;
-    const tem = chaves(d), novas = [...chaves(preparado.get(ref))].filter(k => !tem.has(k));
-    if (novas.length) faltando.push({ arquivo: n, total: novas.length, chaves: novas.slice(0, 200) });
-  }
-  return faltando;
-}
-
 // Procura no GitHub o lancamento oficial da MESMA versao instalada: e a base para saber o que voce editou.
 async function buscarBase(lista, mod, versaoLocal, pasta, banco, etapa) {
   for (const r of lista.filter(x => github.comparar(versaoLocal, x.tag_name) === 0)) {
@@ -175,7 +161,7 @@ async function buscarBase(lista, mod, versaoLocal, pasta, banco, etapa) {
 // Com a base oficial da versao instalada: mescla de tres vias, arquivo por arquivo.
 // Sem a base: preserva so as traducoes PT-BR e lista o que mudou para revisao.
 // O mod instalado e so lido; o hash dele e conferido antes e depois.
-async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, pacoteLocal, baseLocal }, etapa = () => {}) {
+async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, pacoteLocal, baseLocal, instalarSozinho = false }, etapa = () => {}) {
   mods.conferirTrava(pastaMods, pastaTrabalho);
   const original = path.join(pastaMods, mod);
   if (!fs.existsSync(original)) throw new Error('Mod instalado não encontrado: ' + mod);
@@ -227,34 +213,53 @@ async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, paco
 
   etapa('Aplicando as suas edições sobre a versão nova');
   const preparado = new Map(novo);
-  const r = { suas: { alterados: [], adicionados: [], removidos: [] }, mantidas: [], mescladas: [], conflitos: [], brPreservadas: [], brConflitos: [], brBlocos: [] };
-  const acharNovo = n => [...preparado.keys()].find(x => x.toLowerCase() === n.toLowerCase());
+  const r = { suas: { alterados: [], adicionados: [], removidos: [] }, mantidas: [], mescladas: [], conflitos: [], codigo: [], traducoes: [], modDesc: null };
   const guardarSua = async (n, d) => {   // copia da sua versao, para resolver o conflito a mao
     const alvo = mods.destino(pasta, 'suas_versoes', ...n.split('/'));
     await fsp.mkdir(path.dirname(alvo), { recursive: true }); await fsp.writeFile(alvo, d);
   };
-  const usarBR = (n, d) => {
-    const igual = acharNovo(n);
-    if (igual && !preparado.get(igual).equals(d)) r.brConflitos.push(n);
-    preparado.set(igual || n, d); r.brPreservadas.push(n);
-  };
+  const daBase = n => base ? base.itens.get(n) : undefined;
+  const voceMexeu = (n, d) => { const b = daBase(n); return !b || !igual(n, b, d); };
 
+  // 1) traducoes BR: mescla por nome do texto (nunca gera conflito). Vale com ou sem a versao oficial.
+  for (const [n, d] of seu) {
+    if (!mods.RE_BR.test(n)) continue;
+    if (base && !voceMexeu(n, d)) continue;                    // voce nao mexeu: fica o BR novo do autor (se houver)
+    if (base) r.suas[daBase(n) ? 'alterados' : 'adicionados'].push(n);
+    const pAnt = n.slice(0, -'br.xml'.length), pNovo = prefixoNovo(novo, pAnt);
+    if (pNovo === null) {
+      const destino = acharChave(preparado, n) || n;
+      preparado.set(destino, d);
+      r.traducoes.push({ arquivo: n, destino, aviso: 'A versão nova não tem o arquivo em inglês correspondente. Ficou o seu arquivo como estava.', pendentes: [], mantidos: 0, doAutor: 0, removidos: [], seus: [], inglesMudou: [] });
+      continue;
+    }
+    const kBr = acharChave(novo, pNovo + 'br.xml'), kEn = acharChave(novo, pNovo + 'en.xml'), kEnAnt = acharChave(seu, pAnt + 'en.xml');
+    const destino = kBr || (pNovo === pAnt ? n : pNovo + 'br.xml');
+    const m = traducao.mesclarArquivo({ seu: d, enAntigo: kEnAnt && seu.get(kEnAnt), enNovo: kEn && novo.get(kEn), brAutor: kBr && novo.get(kBr), brBase: daBase(n) });
+    preparado.set(destino, m.conteudo);
+    r.traducoes.push({ arquivo: n, destino, pendentes: m.pendentes, mantidos: m.mantidos, doAutor: m.doAutor, removidos: m.removidos, seus: m.seus, inglesMudou: m.inglesMudou,
+      aviso: m.semModelo ? 'A versão nova não tem este idioma nem o inglês. Ficou o seu arquivo como estava.' : '' });
+  }
+
+  // 2) modDesc.xml: se voce so mudou os <br> (traducao embutida), eles vao para o modDesc novo do autor
+  const kMd = acharChave(seu, 'modDesc.xml'), kMdNovo = acharChave(novo, 'modDesc.xml');
+  let modDescEhCodigo = false;
+  if (kMd && kMdNovo) {
+    const md = seu.get(kMd), mdBase = daBase(kMd);
+    if (!base || !voceMexeu(kMd, md) || traducao.soMudouTraducao(mdBase, md)) {
+      if (base && voceMexeu(kMd, md)) r.suas.alterados.push(kMd);
+      const m = traducao.mesclarModDesc(md, preparado.get(kMdNovo));
+      preparado.set(kMdNovo, m.conteudo);
+      r.modDesc = { aplicados: m.aplicados, semLugar: m.semLugar };
+    } else modDescEhCodigo = true;
+  }
+
+  // 3) os demais arquivos (codigo, modelos, texturas): so da para separar o que e seu com a versao oficial
   if (base) {
     for (const [n, d] of seu) {
-      const b = base.itens.get(n), editado = !b || !igual(n, b, d);
-      if (mods.RE_BR.test(n)) {
-        // traducao: se o autor tambem mexeu no arquivo BR, tenta juntar (a sua + os textos novos dele); se nao der, fica a sua
-        const nv = novo.get(n), m = editado && b && nv && !igual(n, nv, b) && !igual(n, nv, d) && ehTexto(n, d, b, nv) ? mesclar(d, b, nv) : null;
-        if (m && m.junto) { preparado.set(n, m.junto); r.mescladas.push(n); r.brPreservadas.push(n); }
-        else if (editado || !acharNovo(n)) {
-          usarBR(n, d);
-          if (m) r.brBlocos.push({ arquivo: n, motivo: 'você e o autor mexeram no mesmo trecho da tradução (ficou a sua)', ...m });
-        }
-        if (editado) r.suas[b ? 'alterados' : 'adicionados'].push(n);
-        continue;
-      }
-      if (!editado) continue;                                   // voce nao mexeu: fica o do pacote novo
-      r.suas[b ? 'alterados' : 'adicionados'].push(n);
+      if (mods.RE_BR.test(n) || (n === kMd && !modDescEhCodigo) || !voceMexeu(n, d)) continue;
+      const b = daBase(n);
+      r.suas[b ? 'alterados' : 'adicionados'].push(n); r.codigo.push(n);
       const nv = novo.get(n);
       if (nv && igual(n, nv, d)) continue;                      // o autor chegou no mesmo resultado
       if (!b) {                                                 // arquivo que voce adicionou
@@ -269,51 +274,187 @@ async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, paco
       }
     }
     for (const [n, b] of base.itens) if (!seu.has(n)) {         // arquivos que voce apagou
-      r.suas.removidos.push(n);
+      r.suas.removidos.push(n); r.codigo.push(n);
       const nv = novo.get(n);
       if (nv && nv.equals(b)) preparado.delete(n);
       else if (nv) r.conflitos.push({ arquivo: n, motivo: 'você apagou este arquivo, mas o autor o alterou na versão nova (ficou o do autor)' });
     }
-  } else for (const [n, d] of seu) if (mods.RE_BR.test(n)) usarBR(n, d);
+  }
+
+  // 4) tipo de edicao e decisao de instalar sozinho
+  const nadaEditado = base && !r.suas.alterados.length && !r.suas.adicionados.length && !r.suas.removidos.length;
+  const categoria = r.conflitos.length ? 'conflito' : !base ? 'sem_base' : r.codigo.length ? 'codigo' : nadaEditado ? 'nenhuma' : 'traducao';
+  const cmpVersao = github.comparar(versaoLocal, versaoNova);
+  let motivoEspera = '';
+  if (categoria === 'conflito') motivoEspera = 'Você e o autor mexeram no mesmo lugar. O mod fica na versão atual.';
+  else if (cmpVersao !== null && cmpVersao >= 0) motivoEspera = `A versão do lançamento (${versaoNova}) não é mais nova que a sua (${versaoLocal}).`;
+  else if (motivo === 'unico_zip_validar_nome') motivoEspera = `O lançamento tem um ZIP com outro nome (${asset.name}). Confira se é este mod.`;
+  else if (categoria === 'codigo' && !instalarSozinho) motivoEspera = 'Você mudou código ou modelos neste mod. A mescla não teve conflito, mas precisa da sua confirmação.';
+  else if (categoria === 'sem_base' && !instalarSozinho) motivoEspera = 'Não achei no GitHub a versão oficial que você tem, então não dá para saber se você mudou código. Só as traduções serão mantidas.';
+  const automatico = !motivoEspera;
+  const podeConfirmar = categoria !== 'conflito';
 
   const comparacaoRelease = diferencas(seu, novo), comparacaoPrevia = diferencas(seu, preparado);
-  const sensiveis = base ? r.conflitos.map(c => c.arquivo)
-    : [...comparacaoRelease.alterados, ...comparacaoRelease.removidos].filter(n => !mods.RE_BR.test(n) && ['.lua', '.xml', '.i3d', '.shapes'].includes(path.extname(n).toLowerCase()));
+  const pendentes = r.traducoes.flatMap(t => t.pendentes.map(p => ({ arquivo: t.destino, ...p })));
 
-  etapa('Gerando o ZIP de prévia');
-  const previa = path.join(pasta, `${mod.replace(/\.zip$/i, '')}_PREVIA_NAO_INSTALAR.zip`);
+  etapa('Gerando o ZIP da versão nova');
+  const previa = path.join(pasta, `${mod.replace(/\.zip$/i, '')}_PREPARADO.zip`);
   await zip.gravar(previa, preparado);
-  if (!await zip.conferir(previa, preparado)) throw new Error('Falha na conferência de integridade da prévia');
+  if (!await zip.conferir(previa, preparado)) throw new Error('Falha na conferência de integridade do ZIP preparado');
 
   const hashDepois = await sha256Arquivo(original);
-  const revisar = r.conflitos.length || (!base && sensiveis.length) || motivo === 'unico_zip_validar_nome';
   const relatorio = {
-    modo: 'DRY_RUN_NUNCA_INSTALA',
-    status: revisar ? 'REVISAO_OBRIGATORIA' : 'PREVIA_GERADA_REVISAR',
+    modo: 'PREPARACAO', categoria, automatico, podeConfirmar, motivoEspera, instalarSozinho: !!instalarSozinho,
+    status: categoria === 'conflito' ? 'CONFLITO' : automatico ? 'PRONTO_PARA_INSTALAR' : 'AGUARDANDO_VOCE',
     mod, github: slug, feitaEm: new Date().toISOString(),
     original, original_sha256_antes: hashAntes, original_sha256_depois: hashDepois, original_intacto: hashAntes === hashDepois,
     version_local: versaoLocal, release_tag: release.tag_name, release_url: release.html_url || '', pre_lancamento: !!release.prerelease, version_remota_moddesc: versaoNova,
     asset: asset.name, asset_url: asset.browser_download_url, asset_selecao: motivo, prefixo_removido_do_pacote: prefixo,
     base_oficial: base ? base.origem : null, base_erro: baseErro,
-    suas_edicoes: base ? r.suas : null,
+    suas_edicoes: base ? r.suas : null, edicoes_de_codigo: r.codigo,
     edicoes_mantidas: r.mantidas.sort(), edicoes_mescladas: r.mescladas.sort(), conflitos_de_edicao: r.conflitos,
-    traducoes_brasileiras_preservadas: r.brPreservadas, traducoes_com_conflito_de_conteudo: r.brConflitos,
-    conflitos_de_traducao: r.brBlocos,
-    traducoes_faltando: traducoesFaltando(preparado),
+    traducoes: r.traducoes.map(t => ({ ...t, totalPendentes: t.pendentes.length, pendentes: t.pendentes.slice(0, 500) })),
+    traducoes_brasileiras_preservadas: r.traducoes.map(t => t.destino),
+    traducoes_pendentes_total: pendentes.length,
+    traducao_moddesc: r.modDesc,
+    conflitos_de_traducao: [], traducoes_com_conflito_de_conteudo: [],
+    traducoes_faltando: r.traducoes.filter(t => t.pendentes.length).map(t => ({ arquivo: t.destino, total: t.pendentes.length, chaves: t.pendentes.slice(0, 200).map(p => p.chave) })),
     preview: previa, preview_sha256: await sha256Arquivo(previa),
     comparacao_release: comparacaoRelease, comparacao_previa: comparacaoPrevia,
-    arquivos_sensiveis_para_revisao: sensiveis,
-    nota: base
-      ? 'Suas edições foram identificadas comparando o mod instalado com a versão oficial de mesmo número. Arquivos mesclados automaticamente precisam de teste no jogo.'
-      : 'Sem a versão oficial instalada para comparar: não dá para separar o que você mudou do que o autor mudou. Só as traduções PT-BR foram preservadas; revise os arquivos listados.',
+    arquivos_sensiveis_para_revisao: r.conflitos.map(c => c.arquivo),
   };
   await gravarJSON(path.join(pasta, 'relatorio.json'), relatorio);
-  await fsp.writeFile(path.join(pasta, 'LEIA_ANTES.txt'), 'SIMULAÇÃO APENAS. NÃO INSTALE ESTE ZIP SEM REVISAR.\r\nO ZIP da pasta de mods não foi modificado.\r\nRevise o relatorio.json antes de qualquer substituição.\r\nA pasta suas_versoes (quando existe) guarda a sua versão dos arquivos em conflito.\r\n', 'utf8');
-  const emTexto = textoDosConflitos([...r.conflitos, ...r.brBlocos]);
-  if (emTexto) await fsp.writeFile(path.join(pasta, 'conflitos.txt'), '\uFEFF' + emTexto, 'utf8');
-  if (!relatorio.original_intacto) throw new Error('O mod instalado mudou durante a simulação (outro programa mexeu no arquivo). Confira antes de continuar.');
+  await fsp.writeFile(path.join(pasta, 'LEIA_ANTES.txt'), [
+    `${mod}: ${versaoLocal} -> ${versaoNova}`, '',
+    automatico ? 'Pronto para instalar: o ModUpdate guarda o ZIP atual em backup antes de trocar.' : 'Aguardando você: ' + motivoEspera,
+    'A pasta suas_versoes (quando existe) guarda a sua versão dos arquivos em conflito.',
+    'traducoes_pendentes.txt lista os textos novos que ficaram em inglês.', ''].join('\r\n'), 'utf8');
+  const emTexto = textoDosConflitos(r.conflitos);
+  if (emTexto) await fsp.writeFile(path.join(pasta, 'conflitos.txt'), '﻿' + emTexto, 'utf8');
+  const txtPend = textoPendentes(r.traducoes);
+  if (txtPend) await fsp.writeFile(path.join(pasta, 'traducoes_pendentes.txt'), '﻿' + txtPend, 'utf8');
+  if (!relatorio.original_intacto) throw new Error('O mod instalado mudou durante a preparação (outro programa mexeu no arquivo). Prepare de novo.');
   return { ...relatorio, pasta };
   }
+}
+
+const acharChave = (m, nome) => { const l = nome.toLowerCase(); for (const k of m.keys()) if (k.toLowerCase() === l) return k; return null; };
+// Em que lugar a versao nova guarda o par "<prefixo>en.xml" / "<prefixo>br.xml" que corresponde ao seu arquivo BR.
+// Primeiro o mesmo lugar; depois o prefixo do <l10n> do modDesc novo; depois o unico arquivo em ingles do pacote.
+function prefixoNovo(novo, prefixoAntigo) {
+  if (acharChave(novo, prefixoAntigo + 'en.xml') || acharChave(novo, prefixoAntigo + 'br.xml')) return prefixoAntigo;
+  const md = acharChave(novo, 'modDesc.xml');
+  const pre = md && (/<l10n\b[^>]*\bfilenamePrefix\s*=\s*"([^"]+)"/.exec(mods.texto(novo.get(md))) || [])[1];
+  if (pre) for (const sep of ['_', '-']) if (acharChave(novo, pre + sep + 'en.xml')) return pre + sep;
+  const ens = [...novo.keys()].filter(k => /(^|\/)(l10n|translation)[_-]en\.xml$/i.test(k));
+  return ens.length === 1 ? ens[0].slice(0, -'en.xml'.length) : null;
+}
+// lista dos textos pendentes, para traduzir fora do app
+function textoPendentes(traducoes) {
+  const partes = [];
+  for (const t of traducoes) {
+    if (t.pendentes.length) partes.push(`=== ${t.destino} — ${t.pendentes.length} texto(s) novo(s) em inglês ===`, ...t.pendentes.map(p => `${p.chave} = ${p.ingles}`), '');
+    if (t.inglesMudou.length) partes.push(`=== ${t.destino} — o autor mudou o inglês (ficou a sua tradução; confira) ===`, ...t.inglesMudou.map(p => `${p.chave}: "${p.antes}" -> "${p.agora}"`), '');
+  }
+  return partes.join('\r\n');
+}
+
+// ---------- instalacao (com backup) e voltar versao ----------
+const ARQ_HIST = pt => path.join(pt, 'Historico_instalacoes.json');
+const lerHistorico = async pt => { try { return JSON.parse(await fsp.readFile(ARQ_HIST(pt), 'utf8')); } catch (_) { return []; } };
+const nomeDoMod = mod => { const n = path.basename(String(mod)); if (n !== mod || !/\.zip$/i.test(n)) throw new Error('Nome de mod inválido: ' + mod); return n; };
+
+// Troca um ZIP na pasta de mods: copia para um temporario ao lado e renomeia por cima (a troca nunca fica pela metade).
+async function trocar(alvo, origem, hashEsperado) {
+  const tmp = alvo + '.modupdate-tmp';
+  await fsp.copyFile(origem, tmp);
+  if (await sha256Arquivo(tmp) !== hashEsperado) { await fsp.rm(tmp, { force: true }); throw new Error('A cópia não conferiu. Nada foi trocado.'); }
+  await fsp.rename(tmp, alvo);
+  if (await sha256Arquivo(alvo) !== hashEsperado) throw new Error('O arquivo trocado não conferiu. Use Voltar versão.');
+}
+async function guardarBackup(pastaTrabalho, alvo, rotulo) {
+  const dir = mods.destino(pastaTrabalho, 'Backups_Mods', path.basename(alvo).replace(/\.zip$/i, ''));
+  await fsp.mkdir(dir, { recursive: true });
+  const bk = path.join(dir, `${mods.carimbo()}_${String(rotulo).replace(/[^\w.-]/g, '_')}.zip`);
+  await fsp.copyFile(alvo, bk);
+  const hash = await sha256Arquivo(bk);
+  if (hash !== await sha256Arquivo(alvo)) throw new Error('Falha ao conferir o backup. Nada foi trocado.');
+  // guarda os 3 backups mais novos de cada mod
+  const todos = (await fsp.readdir(dir)).filter(f => f.endsWith('.zip')).sort();
+  for (const f of todos.slice(0, Math.max(0, todos.length - 3))) await fsp.rm(path.join(dir, f), { force: true });
+  return { arquivo: bk, sha256: hash };
+}
+
+async function instalar({ pastaMods, pastaTrabalho, pasta, jogoAberto = async () => false, confirmado = false }) {
+  mods.conferirTrava(pastaMods, pastaTrabalho);
+  if (!mods.dentro(path.join(pastaTrabalho, 'Simulacoes'), pasta)) throw new Error('Pasta de preparação inválida');
+  const arqRel = path.join(pasta, 'relatorio.json'), rel = JSON.parse(await fsp.readFile(arqRel, 'utf8'));
+  if (rel.instalado) throw new Error('Esta atualização já foi instalada');
+  if (!rel.automatico && !(confirmado && rel.podeConfirmar)) throw new Error(rel.motivoEspera || 'Esta atualização precisa da sua confirmação');
+  const nome = nomeDoMod(rel.mod), alvo = path.join(pastaMods, nome);
+  if (path.resolve(rel.original).toLowerCase() !== path.resolve(alvo).toLowerCase()) throw new Error('Esta atualização foi preparada para outra pasta de mods. Prepare de novo.');
+  if (await jogoAberto()) throw new Error('Feche o Farming Simulator antes de instalar');
+  if (!fs.existsSync(alvo)) throw new Error('O mod não está mais na pasta de mods');
+  if (await sha256Arquivo(alvo) !== rel.original_sha256_antes) throw new Error('O mod instalado mudou depois da preparação. Prepare de novo.');
+  if (await sha256Arquivo(rel.preview) !== rel.preview_sha256) throw new Error('O ZIP preparado mudou ou está corrompido. Prepare de novo.');
+
+  const bk = await guardarBackup(pastaTrabalho, alvo, 'v' + (rel.version_local || 'desconhecida'));
+  await trocar(alvo, rel.preview, rel.preview_sha256);
+
+  const registro = { mod: nome, de: rel.version_local, para: rel.version_remota_moddesc, em: new Date().toISOString(), categoria: rel.categoria,
+    backup: bk.arquivo, backupSha256: bk.sha256, instaladoSha256: rel.preview_sha256, pasta, pendentes: rel.traducoes_pendentes_total };
+  const hist = await lerHistorico(pastaTrabalho); hist.push(registro);
+  await gravarJSON(ARQ_HIST(pastaTrabalho), hist.slice(-300));
+  rel.instalado = { em: registro.em, backup: bk.arquivo };
+  await gravarJSON(arqRel, rel);
+  await marcarVersaoLocal(pastaTrabalho, nome, rel.version_remota_moddesc);
+  return registro;
+}
+
+// Volta o mod para o ZIP guardado antes da ultima instalacao (a versao trocada tambem vai para o backup).
+async function voltar({ pastaMods, pastaTrabalho, mod, jogoAberto = async () => false }) {
+  mods.conferirTrava(pastaMods, pastaTrabalho);
+  const nome = nomeDoMod(mod), alvo = path.join(pastaMods, nome);
+  const hist = await lerHistorico(pastaTrabalho);
+  const reg = [...hist].reverse().find(h => h.mod.toLowerCase() === nome.toLowerCase() && !h.desfeitoEm && !h.volta);
+  if (!reg) throw new Error('Não há instalação do ModUpdate para desfazer neste mod');
+  if (!fs.existsSync(reg.backup) || await sha256Arquivo(reg.backup) !== reg.backupSha256) throw new Error('O backup desta versão não existe mais ou mudou');
+  if (await jogoAberto()) throw new Error('Feche o Farming Simulator antes de voltar a versão');
+  if (fs.existsSync(alvo)) await guardarBackup(pastaTrabalho, alvo, `v${reg.para}_desfeito`);
+  await trocar(alvo, reg.backup, reg.backupSha256);
+  reg.desfeitoEm = new Date().toISOString();
+  hist.push({ mod: nome, volta: true, de: reg.para, para: reg.de, em: reg.desfeitoEm });
+  await gravarJSON(ARQ_HIST(pastaTrabalho), hist.slice(-300));
+  try { const arq = path.join(reg.pasta, 'relatorio.json'), rel = JSON.parse(await fsp.readFile(arq, 'utf8')); rel.desfeito = reg.desfeitoEm; await gravarJSON(arq, rel); } catch (_) {}
+  await marcarVersaoLocal(pastaTrabalho, nome, reg.de);
+  return reg;
+}
+
+// depois de trocar um mod, a ultima verificacao passa a mostrar a versao nova (sem consultar o GitHub de novo)
+async function marcarVersaoLocal(pastaTrabalho, mod, versao) {
+  const a = await ultimaAuditoria(pastaTrabalho); if (!a) return;
+  const l = a.linhas.find(x => x.mod.toLowerCase() === mod.toLowerCase()); if (!l) return;
+  l.versaoLocal = versao; aplicarCanal(l, !!l.beta);
+  await gravarJSON(mods.destino(pastaTrabalho, 'Auditoria_ultima.json'), a);
+}
+
+// Textos que continuam em ingles no mod instalado (para o contador de pendentes diminuir quando voce traduz).
+async function pendentesAtuais({ pastaMods, mod, pasta }) {
+  const rel = JSON.parse(await fsp.readFile(path.join(pasta, 'relatorio.json'), 'utf8'));
+  const lista = (rel.traducoes || []).flatMap(t => t.pendentes.map(p => ({ arquivo: t.destino, ...p })));
+  if (!lista.length) return { lista: [], total: 0 };
+  let z;
+  try {
+    z = await zip.abrir(path.join(pastaMods, nomeDoMod(mod)));
+    const porArquivo = new Map();
+    for (const arq of new Set(lista.map(p => p.arquivo))) {
+      const ent = z.entradas.find(e => { const n = e.nome.replace(/\\/g, '/').toLowerCase(); return n === arq.toLowerCase() || n.endsWith('/' + arq.toLowerCase()); });
+      porArquivo.set(arq, ent ? new Map(traducao.lerEntradas(await z.ler(ent.nome)).map(e => [e.chave, e.valor])) : null);
+    }
+    const resta = lista.filter(p => { const m = porArquivo.get(p.arquivo); return !m || !m.has(p.chave) || traducao.limpo(m.get(p.chave)) === p.ingles; });
+    return { lista: resta, total: resta.length };
+  } catch (_) { return { lista, total: lista.length }; }
+  finally { if (z) z.fechar(); }
 }
 
 async function listarSimulacoes(pastaTrabalho) {
@@ -329,4 +470,4 @@ async function listarSimulacoes(pastaTrabalho) {
   return lista.sort((a, b) => b.id.slice(-15).localeCompare(a.id.slice(-15)));
 }
 
-module.exports = { aplicarCanal, auditar, ultimaAuditoria, backupBR, simular, listarSimulacoes, sha256Arquivo };
+module.exports = { aplicarCanal, auditar, ultimaAuditoria, backupBR, simular, preparar: simular, listarSimulacoes, sha256Arquivo, instalar, voltar, lerHistorico, pendentesAtuais };

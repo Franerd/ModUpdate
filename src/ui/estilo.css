@@ -253,3 +253,21 @@ summary:focus { outline: none; }
 .mods .nome b .br { flex: none; }
 .mods .ver { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: normal; }
 .mods .ver .chip-beta { margin-left: 0; }
+
+/* 0.2: estado por mod, chips e textos pendentes */
+.mods .ver .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip-pend, .chip-volta, .chip-auto { font-size: 10px; letter-spacing: .04em; border-radius: 3px; padding: 0 5px; line-height: 16px; border: 1px solid; }
+.chip-pend { color: var(--trigo); border-color: rgba(232,181,74,.5); }
+.chip-pend:hover { background: rgba(232,181,74,.14); }
+.chip-volta { color: var(--apagado); border-color: var(--linha); }
+.chip-volta:hover:not(:disabled) { color: var(--texto); border-color: #4a443b; }
+.chip-auto { color: var(--verde); border-color: rgba(127,191,90,.45); }
+.chip-auto:hover { background: rgba(127,191,90,.12); }
+button.pilula { cursor: default; font-family: var(--fonte); }
+button.pilula[data-acao] { cursor: pointer; }
+button.pilula[data-acao]:hover { filter: brightness(1.2); }
+button.pilula:disabled { opacity: 1; }
+.pend-lista { list-style: none; padding: 0; max-height: 380px; overflow: auto; font-size: 13px; user-select: text; }
+.pend-lista li { padding: 5px 0; border-bottom: 1px solid var(--linha); }
+.pend-lista code { font: 12px Consolas, monospace; color: var(--texto); }
+.pend-lista small { color: var(--apagado); }

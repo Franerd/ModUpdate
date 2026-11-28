@@ -53,6 +53,14 @@ const segredo = nome => ({
   apagar: () => { try { fs.unlinkSync(dados(nome)); } catch (_) {} },
 });
 const tokenGithub = segredo('github.bin'), chaveAdmin = segredo('admin-chave.bin');
+
+// O jogo aberto trava o ZIP do mod: nao instala nem volta versao enquanto ele estiver rodando.
+const { execFile } = require('child_process');
+const JOGO = ['farmingsimulator2025game.exe', 'farmingsimulator2025.exe', 'dedicatedserver.exe'];
+const jogoAberto = () => new Promise(ok => {
+  if (process.platform !== 'win32') return ok(false);
+  execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true }, (e, saida) => ok(!e && JOGO.some(n => saida.toLowerCase().includes('"' + n + '"'))));
+});
 const exigirChave = () => { const c = chaveAdmin.ler(); if (!c) throw new Error('Modo administrador não está ativo'); return c; };
 
 let janela;
@@ -89,6 +97,7 @@ async function estado() {
     versao: app.getVersion(), cfg: config(), pastaMods: pm, pastaTrabalho: pt, zips,
     catalogo: lerCatalogo(), sugestoes: lerJSON(dados('sugestoes.json'), []),
     auditoria: await auditoriaNoCanal(pt), simulacoes: await ops.listarSimulacoes(pt),
+    historico: await ops.lerHistorico(pt),
     limite: github.limite(), temToken: github.temToken(), admin: !!chaveAdmin.ler(),
   };
 }
@@ -100,7 +109,7 @@ ipcMain.handle('janela', (_, acao) => {
 });
 ipcMain.handle('app:iniciar', async () => {
   const e = await estado();
-  log(`Pasta de mods: ${e.pastaMods.pasta} (só leitura) · pasta de trabalho: ${e.pastaTrabalho}`);
+  log(`Pasta de mods: ${e.pastaMods.pasta} · backups e atualizações preparadas em: ${e.pastaTrabalho}`);
   return e;
 });
 ipcMain.handle('config:ler', estado);
@@ -150,6 +159,11 @@ comLog('catalogo:beta', async ({ mod, beta }) => {
   log(`${mod}: ${beta ? 'seguindo pré-lançamentos (beta)' : 'voltou a seguir só lançamentos estáveis'}`);
   return estado();
 });
+comLog('catalogo:auto', async ({ mod, auto }) => {
+  gravarJSON(dados('catalogo.json'), lerCatalogo().map(c => c.mod === mod ? { ...c, auto: !!auto } : c));
+  log(`${mod}: ${auto ? 'instala sozinho mesmo com edições de código (sem conflito)' : 'pede confirmação quando você mudou código'}`);
+  return estado();
+});
 comLog('catalogo:remover', async mod => { gravarJSON(dados('catalogo.json'), lerCatalogo().filter(c => c.mod.toLowerCase() !== String(mod).toLowerCase())); return estado(); });
 
 // ---------- operacoes ----------
@@ -168,14 +182,72 @@ comLog('backup', async () => {
   log(`Backup das traduções PT-BR: ${r.arquivos} arquivo(s) de ${r.mods} mod(s) em ${r.pasta}`, 'ok');
   return r;
 });
-comLog('simular', async mod => {
+// Prepara a versao nova de um mod (baixa, mescla, gera o ZIP) e instala quando nao precisa de voce.
+async function atualizarMod(mod, { instalar: deveInstalar = true } = {}) {
   const c = contexto(), item = c.catalogo.find(x => x.mod === mod);
   if (!item) throw new Error('Mod fora do catálogo: ' + mod);
-  log(`Simulando a atualização de ${mod}`);
-  const relatorio = await ops.simular({ ...c, mod, repo: item.repo, beta: !!item.beta }, etapa => enviar('progresso', { etapa, nome: mod.replace(/\.zip$/i, '') }));
-  const conf = relatorio.conflitos_de_edicao.length;
-  log(`${mod}: ${relatorio.version_local} → ${relatorio.version_remota_moddesc} · ${relatorio.base_oficial ? `${conf} conflito(s)` : 'sem versão oficial para comparar'} · mod instalado intacto`, conf || !relatorio.base_oficial ? 'aviso' : 'ok');
-  return { relatorio, simulacoes: await ops.listarSimulacoes(c.pastaTrabalho), limite: github.limite() };
+  const rel = await ops.preparar({ ...c, mod, repo: item.repo, beta: !!item.beta, instalarSozinho: !!item.auto },
+    etapa => enviar('progresso', { etapa, nome: mod.replace(/\.zip$/i, '') }));
+  const v = `${rel.version_local} → ${rel.version_remota_moddesc}`;
+  if (!deveInstalar || !rel.automatico) {
+    if (deveInstalar) log(`${mod} (${v}): aguardando você. ${rel.motivoEspera}`, 'aviso');
+    return { relatorio: rel, instalado: null };
+  }
+  enviar('progresso', { etapa: 'Instalando (backup do ZIP atual primeiro)', nome: mod.replace(/\.zip$/i, '') });
+  const reg = await ops.instalar({ pastaMods: c.pastaMods, pastaTrabalho: c.pastaTrabalho, pasta: rel.pasta, jogoAberto });
+  log(`${mod} atualizado (${v})${rel.traducoes_pendentes_total ? ` · ${rel.traducoes_pendentes_total} texto(s) novo(s) em inglês para traduzir` : ''}`, 'ok');
+  return { relatorio: { ...rel, instalado: { em: reg.em, backup: reg.backup } }, instalado: reg };
+}
+const depois = async r => ({ ...r, ...(await estado()) });
+
+comLog('simular', async mod => depois(await atualizarMod(mod, { instalar: false })));
+comLog('atualizar', async mod => depois(await atualizarMod(mod)));
+comLog('atualizar:tudo', async () => {
+  if (await jogoAberto()) throw new Error('Feche o Farming Simulator antes de atualizar');
+  const a = await auditoriaNoCanal(pastaTrabalho());
+  const lista = a ? a.linhas.filter(l => l.status === 'atualizacao').map(l => l.mod) : [];
+  if (!lista.length) { log('Nenhum mod com atualização. Clique em Verificar no GitHub antes.'); return depois({ resumo: { instalados: [], aguardando: [], conflitos: [], falhas: [] } }); }
+  const resumo = { instalados: [], aguardando: [], conflitos: [], falhas: [] };
+  for (let i = 0; i < lista.length; i++) {
+    const mod = lista[i];
+    enviar('progresso', { titulo: 'Atualizando', atual: i + 1, total: lista.length, nome: mod });
+    try {
+      const r = await atualizarMod(mod);
+      if (r.instalado) resumo.instalados.push(mod);
+      else (r.relatorio.categoria === 'conflito' ? resumo.conflitos : resumo.aguardando).push(mod);
+    } catch (e) { resumo.falhas.push({ mod, erro: e.message }); log(`${mod}: ${e.message}`, 'erro'); }
+  }
+  log(`${resumo.instalados.length} atualizado(s) · ${resumo.aguardando.length} aguardando você · ${resumo.conflitos.length} com conflito · ${resumo.falhas.length} com falha`,
+    resumo.falhas.length || resumo.conflitos.length ? 'aviso' : 'ok');
+  return depois({ resumo });
+});
+// instalar uma atualizacao que estava aguardando voce (nunca uma com conflito)
+comLog('instalar', async ({ pasta, lembrar }) => {
+  const c = contexto(), rel = (await ops.listarSimulacoes(c.pastaTrabalho)).find(x => x.pasta === pasta);
+  if (!rel) throw new Error('Atualização preparada não encontrada');
+  if (lembrar) gravarJSON(dados('catalogo.json'), lerCatalogo().map(x => x.mod === rel.mod ? { ...x, auto: true } : x));
+  const reg = await ops.instalar({ pastaMods: c.pastaMods, pastaTrabalho: c.pastaTrabalho, pasta, jogoAberto, confirmado: true });
+  log(`${rel.mod} atualizado (${reg.de} → ${reg.para}) com a sua confirmação`, 'ok');
+  return depois({ instalado: reg });
+});
+comLog('voltar', async mod => {
+  const c = contexto();
+  const reg = await ops.voltar({ pastaMods: c.pastaMods, pastaTrabalho: c.pastaTrabalho, mod, jogoAberto });
+  log(`${mod} voltou para a versão ${reg.de}`, 'ok');
+  return estado();
+});
+// textos que continuam em ingles no mod instalado pela ultima atualizacao
+comLog('pendentes', async mod => {
+  const c = contexto(), hist = await ops.lerHistorico(c.pastaTrabalho);
+  const reg = [...hist].reverse().find(h => h.mod === mod && !h.volta && !h.desfeitoEm);
+  if (!reg) return { lista: [], total: 0 };
+  const r = await ops.pendentesAtuais({ pastaMods: c.pastaMods, mod, pasta: reg.pasta });
+  return { ...r, pasta: reg.pasta, arquivoTxt: path.join(reg.pasta, 'traducoes_pendentes.txt') };
+});
+comLog('abrir:arquivo', async arq => {
+  const pt = pastaTrabalho();
+  if (!mods.dentro(pt, arq) || !fs.existsSync(arq)) throw new Error('Arquivo fora da pasta de trabalho');
+  return shell.openPath(arq);
 });
 
 // ---------- modo administrador (versoes do app) ----------

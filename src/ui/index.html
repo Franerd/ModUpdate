@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="barra">
-  <div class="marca"><img class="logo" src="icone.png" alt=""><span>MOD<b>UPDATE</b></span><span class="selo-sim" title="Esta versão só gera prévias: nunca grava na pasta de mods">SIMULAÇÃO</span><span class="selo-adm oculto" id="seloAdm">ADM</span></div>
+  <div class="marca"><img class="logo" src="icone.png" alt=""><span>MOD<b>UPDATE</b></span><span class="selo-adm oculto" id="seloAdm">ADM</span></div>
   <div class="arrastar"></div>
   <span class="versao" id="versao"></span>
   <button class="jan" data-jan="min" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
@@ -19,7 +19,7 @@
 <main class="grade">
   <aside class="lateral">
     <div class="topo-lat">
-      <span class="trava" title="O app só lê a pasta de mods. Tudo o que ele grava vai para a pasta de trabalho."><i></i><em>Pasta de mods protegida</em></span>
+      <span class="trava" title="Antes de trocar um mod, o app guarda o ZIP atual na pasta de trabalho. Cada mod tem Voltar versão."><i></i><em>Backup antes de cada troca</em></span>
       <small>PASTA DE MODS</small>
       <h1 id="nomePasta">—</h1>
       <p id="caminhoMods">—</p>
@@ -29,8 +29,8 @@
       <div><dt>Com PT-BR</dt><dd id="nBR">–</dd></div>
       <div title="Consultas que o GitHub ainda aceita nesta hora"><dt>GitHub</dt><dd id="nLimite">–</dd></div>
     </dl>
-    <h3 class="rotulo">Últimas simulações</h3>
-    <ul class="lista-sim" id="listaSim"><li class="vazio">Nenhuma simulação ainda</li></ul>
+    <h3 class="rotulo">Últimas atualizações</h3>
+    <ul class="lista-sim" id="listaSim"><li class="vazio">Nenhuma atualização ainda</li></ul>
     <button class="link" id="btnTrabalho">Abrir pasta de trabalho</button>
   </aside>
 
@@ -72,10 +72,11 @@
       </div>
 
       <div class="acoes">
-        <button class="btn primario" id="btnVerificar">Verificar no GitHub</button>
-        <button class="btn" id="btnBackup" title="Copia as suas traduções PT-BR para a pasta de trabalho">Backup das traduções</button>
+        <button class="btn" id="btnVerificar" title="Consulta no GitHub os lançamentos dos mods do catálogo">Verificar</button>
+        <button class="btn primario" id="btnTudo" disabled title="Instala sozinho os mods em que você só mudou a tradução. Os outros ficam aguardando você.">Atualizar tudo</button>
+        <button class="btn" id="btnBackup" title="Copia as suas traduções PT-BR para a pasta de trabalho">Backup PT-BR</button>
         <span class="espaco"></span>
-        <button class="btn" id="btnProcurar" title="Lê os mods da pasta e encontra os que têm repositório no GitHub">Procurar mods com GitHub</button>
+        <button class="btn" id="btnProcurar" title="Lê os mods da pasta e encontra os que têm repositório no GitHub">Procurar mods</button>
       </div>
     </div>
 
@@ -106,11 +107,11 @@
 <dialog id="dlgConfig">
   <form method="dialog" class="cfg">
     <h2>Configurações</h2>
-    <label>Pasta de mods <small>(só leitura: o app nunca grava aqui)</small>
+    <label>Pasta de mods <small>(o app troca um mod só depois de guardar o ZIP atual em backup)</small>
       <div class="linha"><input id="cfgMods" placeholder="Automático (gameSettings.xml do jogo)"><button type="button" class="btn mini" id="cfgModsBtn">Escolher</button></div>
       <small id="cfgModsInfo"></small>
     </label>
-    <label>Pasta de trabalho <small>(prévias, relatórios e backups; não pode ficar dentro da pasta de mods)</small>
+    <label>Pasta de trabalho <small>(atualizações preparadas, relatórios e backups; não pode ficar dentro da pasta de mods)</small>
       <div class="linha"><input id="cfgTrab" placeholder="Documentos\ModUpdate"><button type="button" class="btn mini" id="cfgTrabBtn">Escolher</button></div>
     </label>
     <label>Token do GitHub <small>(opcional)</small>
@@ -141,10 +142,27 @@
     <p class="det-nota" id="detNota"></p>
     <dl class="det-grade" id="detGrade"></dl>
     <div id="detSecoes"></div>
+    <label class="check oculto" id="detLembrarLinha"><input type="checkbox" id="detLembrar"> Instalar sozinho este mod nas próximas vezes (quando não houver conflito)</label>
     <div class="cfg-acoes">
-      <button type="button" class="btn" id="detPasta">Abrir pasta da prévia</button>
+      <button type="button" class="btn" id="detPasta">Abrir pasta</button>
+      <button type="button" class="btn perigo oculto" id="detVoltar">Voltar versão</button>
       <span class="espaco"></span>
-      <button type="button" class="btn primario" id="detFechar">Fechar</button>
+      <button type="button" class="btn" id="detFechar">Fechar</button>
+      <button type="button" class="btn primario oculto" id="detInstalar">Instalar</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- TEXTOS PENDENTES -->
+<dialog id="dlgPend" class="largo">
+  <div class="cfg">
+    <h2 id="pendTitulo">Textos pendentes</h2>
+    <p class="dica" id="pendInfo"></p>
+    <ul class="pend-lista" id="pendLista"></ul>
+    <div class="cfg-acoes">
+      <button type="button" class="btn" id="pendArquivo">Abrir lista em arquivo</button>
+      <span class="espaco"></span>
+      <button type="button" class="btn primario" id="pendFechar">Fechar</button>
     </div>
   </div>
 </dialog>
