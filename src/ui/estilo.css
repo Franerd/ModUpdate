@@ -271,3 +271,5 @@ button.pilula:disabled { opacity: 1; }
 .pend-lista li { padding: 5px 0; border-bottom: 1px solid var(--linha); }
 .pend-lista code { font: 12px Consolas, monospace; color: var(--texto); }
 .pend-lista small { color: var(--apagado); }
+.btn.perigo-cheio { background: var(--vermelho); color: #fff; border-color: var(--vermelho); font-weight: 600; }
+.btn.perigo-cheio:hover:not(:disabled) { background: #ea7a63; }

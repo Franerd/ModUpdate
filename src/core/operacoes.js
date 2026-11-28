@@ -286,13 +286,14 @@ async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, paco
   const categoria = r.conflitos.length ? 'conflito' : !base ? 'sem_base' : r.codigo.length ? 'codigo' : nadaEditado ? 'nenhuma' : 'traducao';
   const cmpVersao = github.comparar(versaoLocal, versaoNova);
   let motivoEspera = '';
-  if (categoria === 'conflito') motivoEspera = 'Você e o autor mexeram no mesmo lugar. O mod fica na versão atual.';
+  if (categoria === 'conflito') motivoEspera = `Você e o autor mexeram no mesmo lugar em ${r.conflitos.length} arquivo(s). O mod fica na versão atual, a não ser que você substitua mesmo assim.`;
   else if (cmpVersao !== null && cmpVersao >= 0) motivoEspera = `A versão do lançamento (${versaoNova}) não é mais nova que a sua (${versaoLocal}).`;
   else if (motivo === 'unico_zip_validar_nome') motivoEspera = `O lançamento tem um ZIP com outro nome (${asset.name}). Confira se é este mod.`;
   else if (categoria === 'codigo' && !instalarSozinho) motivoEspera = 'Você mudou código ou modelos neste mod. A mescla não teve conflito, mas precisa da sua confirmação.';
   else if (categoria === 'sem_base' && !instalarSozinho) motivoEspera = 'Não achei no GitHub a versão oficial que você tem, então não dá para saber se você mudou código. Só as traduções serão mantidas.';
   const automatico = !motivoEspera;
-  const podeConfirmar = categoria !== 'conflito';
+  // qualquer atualizacao preparada pode ser instalada com a sua confirmacao; no conflito fica a versao do autor nos arquivos em conflito
+  const podeConfirmar = true;
 
   const comparacaoRelease = diferencas(seu, novo), comparacaoPrevia = diferencas(seu, preparado);
   const pendentes = r.traducoes.flatMap(t => t.pendentes.map(p => ({ arquivo: t.destino, ...p })));
@@ -327,7 +328,7 @@ async function simular({ pastaMods, pastaTrabalho, mod, repo, beta = false, paco
   await fsp.writeFile(path.join(pasta, 'LEIA_ANTES.txt'), [
     `${mod}: ${versaoLocal} -> ${versaoNova}`, '',
     automatico ? 'Pronto para instalar: o ModUpdate guarda o ZIP atual em backup antes de trocar.' : 'Aguardando você: ' + motivoEspera,
-    'A pasta suas_versoes (quando existe) guarda a sua versão dos arquivos em conflito.',
+    'A pasta suas_versoes (quando existe) guarda a sua versão dos arquivos em conflito. Se você substituir mesmo assim, nesses arquivos fica a versão do autor.',
     'traducoes_pendentes.txt lista os textos novos que ficaram em inglês.', ''].join('\r\n'), 'utf8');
   const emTexto = textoDosConflitos(r.conflitos);
   if (emTexto) await fsp.writeFile(path.join(pasta, 'conflitos.txt'), '﻿' + emTexto, 'utf8');
@@ -390,7 +391,8 @@ async function instalar({ pastaMods, pastaTrabalho, pasta, jogoAberto = async ()
   if (!mods.dentro(path.join(pastaTrabalho, 'Simulacoes'), pasta)) throw new Error('Pasta de preparação inválida');
   const arqRel = path.join(pasta, 'relatorio.json'), rel = JSON.parse(await fsp.readFile(arqRel, 'utf8'));
   if (rel.instalado) throw new Error('Esta atualização já foi instalada');
-  if (!rel.automatico && !(confirmado && rel.podeConfirmar)) throw new Error(rel.motivoEspera || 'Esta atualização precisa da sua confirmação');
+  if (rel.modo !== 'PREPARACAO') throw new Error('Esta prévia foi feita por uma versão antiga do ModUpdate. Prepare de novo.');
+  if (!rel.automatico && !confirmado) throw new Error(rel.motivoEspera || 'Esta atualização precisa da sua confirmação');
   const nome = nomeDoMod(rel.mod), alvo = path.join(pastaMods, nome);
   if (path.resolve(rel.original).toLowerCase() !== path.resolve(alvo).toLowerCase()) throw new Error('Esta atualização foi preparada para outra pasta de mods. Prepare de novo.');
   if (await jogoAberto()) throw new Error('Feche o Farming Simulator antes de instalar');
@@ -402,7 +404,8 @@ async function instalar({ pastaMods, pastaTrabalho, pasta, jogoAberto = async ()
   await trocar(alvo, rel.preview, rel.preview_sha256);
 
   const registro = { mod: nome, de: rel.version_local, para: rel.version_remota_moddesc, em: new Date().toISOString(), categoria: rel.categoria,
-    backup: bk.arquivo, backupSha256: bk.sha256, instaladoSha256: rel.preview_sha256, pasta, pendentes: rel.traducoes_pendentes_total };
+    backup: bk.arquivo, backupSha256: bk.sha256, instaladoSha256: rel.preview_sha256, pasta, pendentes: rel.traducoes_pendentes_total,
+    conflitosSubstituidos: (rel.conflitos_de_edicao || []).map(c => c.arquivo) };
   const hist = await lerHistorico(pastaTrabalho); hist.push(registro);
   await gravarJSON(ARQ_HIST(pastaTrabalho), hist.slice(-300));
   rel.instalado = { em: registro.em, backup: bk.arquivo };

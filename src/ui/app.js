@@ -206,7 +206,7 @@ const CATEGORIA = {
   traducao: 'Você só mudou a tradução. As suas traduções foram mantidas; os textos novos ficaram em inglês, pendentes.',
   codigo: 'Você mudou código, modelos ou texturas. A mescla não teve conflito, mas precisa da sua confirmação.',
   sem_base: 'Não achei no GitHub a versão oficial que você tem. Por isso não dá para saber se você mudou código: só as traduções foram mantidas.',
-  conflito: 'Você e o autor mexeram no mesmo lugar. O mod fica na versão atual.',
+  conflito: 'Você e o autor mexeram no mesmo lugar. O mod fica na versão atual, a não ser que você clique em Substituir mesmo assim: nos arquivos em conflito fica a versão do autor, e as suas traduções e as outras edições continuam.',
 };
 function detalhe(s) {
   if (!s) return;
@@ -237,7 +237,7 @@ function detalhe(s) {
     `<details class="conf" ${lista.length === 1 ? 'open' : ''}><summary><code>${esc(c.arquivo)}</code> <small>— ${esc(c.motivo)}${c.totalBlocos ? ` · ${c.totalBlocos} bloco(s)` : ''}</small></summary>${blocos(c)}</details>`).join('')}</details>` : '';
   const pendLista = trad.flatMap(t => (t.pendentes || []).map(p => `${esc(p.chave)} <small>— “${esc(p.ingles)}” · ${esc(t.destino)}</small>`));
   $('detSecoes').innerHTML = [
-    secConf('Conflitos: a sua versão de cada arquivo está na pasta suas_versoes', conf),
+    secConf(s.instalado ? 'Conflitos: ficou a versão do autor; a sua está na pasta suas_versoes' : 'Conflitos: se você substituir, fica a versão do autor; a sua está na pasta suas_versoes', conf),
     sec('Textos novos que ficaram em inglês (pendentes)', pendLista, !conf.length),
     sec('O autor mudou o texto em inglês: ficou a sua tradução, confira', trad.flatMap(t => (t.inglesMudou || []).map(x => `${esc(x.chave)} <small>— “${esc(x.antes)}” → “${esc(x.agora)}”</small>`))),
     sec('Arquivos de tradução', trad.map(t => `${esc(t.destino)} <small>— ${t.mantidos} seus · ${t.doAutor} do autor · ${(t.totalPendentes ?? t.pendentes.length)} pendentes${t.removidos.length ? ` · ${t.removidos.length} removidos pelo autor` : ''}${t.aviso ? ' · ' + esc(t.aviso) : ''}</small>`)),
@@ -249,12 +249,15 @@ function detalhe(s) {
     sec('Arquivos removidos na versão do autor', ((s.comparacao_release || {}).removidos || []).map(esc)),
   ].join('');
   // acoes do detalhe
-  const podeInstalar = !antigo && !s.instalado && !s.desfeito && s.podeConfirmar;
+  const podeInstalar = !antigo && !s.instalado && !s.desfeito;
   const lembrar = podeInstalar && !s.automatico && ['codigo', 'sem_base'].includes(s.categoria);
   $('detLembrarLinha').classList.toggle('oculto', !lembrar); $('detLembrar').checked = false;
   $('detInstalar').classList.toggle('oculto', !podeInstalar);
-  $('detInstalar').textContent = s.automatico ? 'Instalar' : 'Instalar mesmo assim';
+  const ehConflito = s.categoria === 'conflito';
+  $('detInstalar').textContent = s.automatico ? 'Instalar' : ehConflito ? 'Substituir mesmo assim' : 'Instalar mesmo assim';
+  $('detInstalar').classList.toggle('perigo-cheio', ehConflito);
   $('detInstalar').onclick = async () => {
+    if (ehConflito && !confirm(`Substituir ${semZip(s.mod)} pela versão ${s.version_remota_moddesc} mesmo com conflito?\n\nNestes ${conf.length} arquivo(s) fica a versão do autor:\n${conf.slice(0, 8).map(c => '  · ' + c.arquivo).join('\n')}${conf.length > 8 ? '\n  · …' : ''}\n\nAs suas traduções e as edições sem conflito continuam. A sua versão desses arquivos fica no backup e na pasta suas_versoes. Voltar versão desfaz tudo.`)) return;
     $('dlgSim').close();
     await tarefa(async () => {
       progresso('Instalando (backup do ZIP atual primeiro)…', null, semZip(s.mod));

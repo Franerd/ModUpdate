@@ -40,7 +40,7 @@ const hash = f => ops.sha256Arquivo(f);
   const r = await sim({ mod: 'FS25_Ficticio.zip', pacoteLocal: 'novo.zip', baseLocal: 'base.zip' });
   assert.deepStrictEqual([r.version_local, r.version_remota_moddesc, r.prefixo_removido_do_pacote], ['1.0.0.0', '1.1.0.0', 'FS25_Ficticio-1.1/']);
   assert.deepStrictEqual(r.suas_edicoes, { alterados: ['main.lua', 'outro.xml'], adicionados: ['l10n/l10n_br.xml', 'meu.lua'], removidos: ['apagado.txt'] });
-  assert.deepStrictEqual([r.categoria, r.automatico, r.podeConfirmar, r.status], ['conflito', false, false, 'CONFLITO']);
+  assert.deepStrictEqual([r.categoria, r.automatico, r.podeConfirmar, r.status], ['conflito', false, true, 'CONFLITO']);
   assert.deepStrictEqual(r.edicoes_mescladas, ['main.lua']); assert.deepStrictEqual(r.edicoes_mantidas, ['meu.lua']);
   assert.deepStrictEqual(r.conflitos_de_edicao[0].blocos, [{ linhaOriginal: 2, linhaSua: 2, linhaAutor: 2, original: ['1'], seu: ['MEU'], autor: ['AUTOR'] }]);
   assert.deepStrictEqual(r.traducoes.map(t => [t.destino, t.mantidos, t.pendentes.map(p => p.chave)]), [['l10n/l10n_br.xml', 1, ['nova']]]);
@@ -49,12 +49,21 @@ const hash = f => ops.sha256Arquivo(f);
   assert.strictEqual(previa.get('main.lua').toString(), lua('b -- minha correcao', 'h -- autor'));
   assert.ok(!previa.has('apagado.txt') && previa.has('novo.lua'));
   assert.strictEqual(fs.readFileSync(path.join(r.pasta, 'suas_versoes', 'outro.xml'), 'utf8'), '<x>\nMEU\n</x>\n');
-  await assert.rejects(ops.instalar({ pastaMods, pastaTrabalho: trabalho, pasta: r.pasta, confirmado: true }), /mesmo lugar/);
+  await assert.rejects(ops.instalar({ pastaMods, pastaTrabalho: trabalho, pasta: r.pasta }), /mesmo lugar/);
 
   // ---------- B: sem a versao oficial: espera, a nao ser que o mod esteja marcado ----------
   const s = await sim({ mod: 'FS25_Ficticio.zip', pacoteLocal: 'novo.zip' });
   assert.deepStrictEqual([s.categoria, s.automatico, s.podeConfirmar, s.base_oficial], ['sem_base', false, true, null]);
   assert.strictEqual((await sim({ mod: 'FS25_Ficticio.zip', pacoteLocal: 'novo.zip', instalarSozinho: true })).automatico, true);
+
+  // substituir mesmo assim: no arquivo em conflito fica o do autor; o resto (traducao, edicoes sem conflito) continua
+  const cs = await sim({ mod: 'FS25_Ficticio.zip', pacoteLocal: 'novo.zip', baseLocal: 'base.zip' });
+  const regC = await ops.instalar({ pastaMods, pastaTrabalho: trabalho, pasta: cs.pasta, confirmado: true });
+  const instC = await zip.lerTudo(path.join(pastaMods, 'FS25_Ficticio.zip'));
+  assert.deepStrictEqual([instC.get('outro.xml').toString(), instC.get('main.lua').toString(), instC.has('meu.lua'), regC.conflitosSubstituidos], ['<x>\nAUTOR\n</x>\n', lua('b -- minha correcao', 'h -- autor'), true, ['outro.xml']]);
+  assert.ok(instC.get('l10n/l10n_br.xml').toString().includes('text="Á"'));
+  await ops.voltar({ pastaMods, pastaTrabalho: trabalho, mod: 'FS25_Ficticio.zip' });
+  assert.strictEqual(await hash(path.join(pastaMods, 'FS25_Ficticio.zip')), antes);
 
   // ---------- C: so traducao (instala sozinho), com o arquivo mudando de lugar e BR no modDesc ----------
   const enV = (a, b, extra = '') => `<l10n>\n<texts>\n  <text name="a" text="${a}"/>\n  <text name="b" text="${b}"/>${extra}\n</texts>\n</l10n>\n`;
