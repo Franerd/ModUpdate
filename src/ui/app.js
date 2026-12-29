@@ -167,7 +167,8 @@ $('btnTudo').onclick = () => tarefa(async () => {
 $('btnBackup').onclick = () => tarefa(async () => {
   progresso('Copiando as traduções PT-BR…', null);
   const r = await api.backup();
-  progresso(`Backup feito: ${r.arquivos} arquivo(s) de ${r.mods} mod(s)`, 100, r.pasta);
+  const fora = r.falhas.length ? ` · ATENÇÃO: ${r.falhas.length} mod(s) ficaram fora (veja o registro)` : '';
+  progresso(`Backup feito: ${r.arquivos} arquivo(s) de ${r.mods} mod(s)${fora}`, 100, r.pasta);
 });
 $('btnProcurar').onclick = () => tarefa(async () => {
   progresso('Lendo os mods da pasta…', null);

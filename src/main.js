@@ -6,6 +6,7 @@ const mods = require('./core/mods');
 const ops = require('./core/operacoes');
 const github = require('./core/github');
 const producao = require('./producao');
+const json = require('./core/json');
 
 // Em desenvolvimento usa outra pasta de dados para nao misturar com o app instalado
 if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'ModUpdate-dev'));
@@ -17,9 +18,11 @@ if (process.env.MODUPDATE_DADOS) app.setPath('userData', process.env.MODUPDATE_D
 const PASTA_APP = app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..');
 const dados = nome => path.join(app.getPath('userData'), nome);
 const lerJSON = (f, padrao = {}) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch (_) { return padrao; } };
-const gravarJSON = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d, null, 2)); };
+// arquivos que guardam o que e seu (catalogo e configuracao): se estiverem ilegiveis, uma copia fica guardada
+const lerMeu = (nome, padrao) => json.ler(dados(nome), padrao, copia => log(`${nome} estava ilegível. O original foi guardado em ${copia}`, 'erro'));
+const gravarJSON = json.gravar;
 const padrao = () => lerJSON(path.join(PASTA_APP, 'config.json'));
-const config = () => ({ ...padrao(), ...lerJSON(dados('config.json')) });
+const config = () => ({ ...padrao(), ...lerMeu('config.json', {}) });
 const REPO = () => padrao().repo || 'Franerd/ModUpdate';
 
 const attr = (tag, nome) => (new RegExp(`\\b${nome}="([^"]*)"`).exec(tag) || [])[1];
@@ -36,7 +39,7 @@ function pastaMods() {
 const pastaTrabalho = () => config().pastaTrabalho || path.join(app.getPath('documents'), 'ModUpdate');
 const contexto = () => ({ pastaMods: pastaMods().pasta, pastaTrabalho: pastaTrabalho(), catalogo: lerCatalogo() });
 
-const lerCatalogo = () => lerJSON(dados('catalogo.json'), []);
+const lerCatalogo = () => lerMeu('catalogo.json', []);
 function somarCatalogo(novos) {   // nunca troca o repositorio de um mod que ja esta no catalogo
   const cat = lerCatalogo(), tem = new Set(cat.map(c => c.mod.toLowerCase()));
   let n = 0;
@@ -116,7 +119,7 @@ ipcMain.handle('config:ler', estado);
 comLog('config:salvar', async parcial => {
   const pm = parcial.pastaMods || pastaMods().pasta, pt = parcial.pastaTrabalho || path.join(app.getPath('documents'), 'ModUpdate');
   mods.conferirTrava(pm, pt);
-  gravarJSON(dados('config.json'), { ...lerJSON(dados('config.json')), pastaMods: parcial.pastaMods || '', pastaTrabalho: parcial.pastaTrabalho || '' });
+  gravarJSON(dados('config.json'), { ...lerMeu('config.json', {}), pastaMods: parcial.pastaMods || '', pastaTrabalho: parcial.pastaTrabalho || '' });
   log('Configurações salvas', 'ok');
   return estado();
 });
@@ -179,7 +182,8 @@ comLog('auditar', async () => {
 });
 comLog('backup', async () => {
   const r = await ops.backupBR(contexto(), p => enviar('progresso', { titulo: 'Copiando traduções', ...p }));
-  log(`Backup das traduções PT-BR: ${r.arquivos} arquivo(s) de ${r.mods} mod(s) em ${r.pasta}`, 'ok');
+  log(`Backup das traduções PT-BR: ${r.arquivos} arquivo(s) de ${r.mods} mod(s) em ${r.pasta}`, r.falhas.length ? 'aviso' : 'ok');
+  r.falhas.forEach(f => log(`${f.mod}: FICOU FORA do backup (${f.erro})`, 'erro'));
   return r;
 });
 // Prepara a versao nova de um mod (baixa, mescla, gera o ZIP) e instala quando nao precisa de voce.

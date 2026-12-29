@@ -45,6 +45,12 @@ const sha512 = arq => new Promise((ok, erro) => {
 module.exports = function criar({ pasta, repo, token, log }) {
   fs.mkdirSync(pasta, { recursive: true });
   const ARQ_PRODUCAO = path.join(pasta, 'producao.json');
+  // Para gravar, um arquivo ilegivel e erro: seguir como se nao houvesse versao apagaria as versoes guardadas.
+  const lerParaGravar = () => {
+    try { return JSON.parse(fs.readFileSync(ARQ_PRODUCAO, 'utf8')); }
+    catch (e) { if (e.code === 'ENOENT') return { atual: null, anteriores: [] }; throw new Error('producao.json ilegível: confira o arquivo no servidor antes de trocar de versão'); }
+  };
+  const gravarProducao = async p => { await fsp.writeFile(ARQ_PRODUCAO + '.tmp', JSON.stringify(p, null, 2)); await fsp.rename(ARQ_PRODUCAO + '.tmp', ARQ_PRODUCAO); };
   const lerProducao = () => { try { return JSON.parse(fs.readFileSync(ARQ_PRODUCAO, 'utf8')); } catch (_) { return { atual: null, anteriores: [] }; } };
 
   async function listar() {
@@ -56,6 +62,7 @@ module.exports = function criar({ pasta, repo, token, log }) {
   }
 
   async function promover(tag) {
+    lerParaGravar();
     const r = await pedir(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, { token: token(), json: true });
     const asset = nome => r.assets.find(a => a.name === nome);
     const yml = asset('latest.yml'); if (!yml) throw new Error(`O lançamento ${tag} não tem latest.yml`);
@@ -71,10 +78,10 @@ module.exports = function criar({ pasta, repo, token, log }) {
     if (await sha512(path.join(tmp, info.arquivo)) !== info.sha512) throw new Error('Hash do instalador não confere com o latest.yml: promoção cancelada');
     await fsp.writeFile(path.join(tmp, 'latest.yml'), textoYml);
     await fsp.rm(dir, { recursive: true, force: true }); await fsp.rename(tmp, dir);
-    const p = lerProducao();
+    const p = lerParaGravar();
     if (p.atual && p.atual !== info.versao) p.anteriores = [p.atual, ...p.anteriores.filter(v => v !== p.atual && v !== info.versao)].slice(0, 2);
     p.atual = info.versao; p.promovidaEm = new Date().toISOString();
-    await fsp.writeFile(ARQ_PRODUCAO, JSON.stringify(p, null, 2));
+    await gravarProducao(p);
     // guarda so a atual e as 2 anteriores
     for (const d of await fsp.readdir(pasta)) {
       if (/^\d+\.\d+\.\d+/.test(d) && ![p.atual, ...p.anteriores].includes(d)) await fsp.rm(path.join(pasta, d), { recursive: true, force: true });
@@ -84,11 +91,11 @@ module.exports = function criar({ pasta, repo, token, log }) {
   }
 
   async function voltar() {
-    const p = lerProducao();
+    const p = lerParaGravar();
     if (!p.anteriores.length) throw new Error('Não há versão anterior guardada');
     const [ant, ...resto] = p.anteriores;
     p.anteriores = [p.atual, ...resto].slice(0, 2); p.atual = ant; p.promovidaEm = new Date().toISOString();
-    await fsp.writeFile(ARQ_PRODUCAO, JSON.stringify(p, null, 2));
+    await gravarProducao(p);
     log(`Produção voltou para a versão ${ant}`);
     return p;
   }

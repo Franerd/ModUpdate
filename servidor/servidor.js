@@ -52,7 +52,7 @@ const enviarJSON = (res, status, dados) => { res.writeHead(status, { 'Content-Ty
 const enviarArquivo = (res, arq, tipo, cache = 'no-store') => {
   if (!arq || !fs.existsSync(arq)) return enviarJSON(res, 404, { erro: 'não encontrado' });
   res.writeHead(200, { 'Content-Type': tipo, 'Content-Length': fs.statSync(arq).size, 'Cache-Control': cache });
-  fs.createReadStream(arq).pipe(res);
+  fs.createReadStream(arq).on('error', e => { log(`Falha ao enviar ${path.basename(arq)}: ${e.message}`); res.destroy(); }).pipe(res);
 };
 const lerCorpo = req => new Promise((ok, erro) => {
   let t = ''; req.setEncoding('utf8');

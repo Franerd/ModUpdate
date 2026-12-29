@@ -9,13 +9,14 @@ const github = require('./github');
 const mods = require('./mods');
 const { diff3Merge } = require('node-diff3');
 const traducao = require('./traducao');
+const json = require('./json');
 
 const sha256 = dados => crypto.createHash('sha256').update(dados).digest('hex');
 const sha256Arquivo = arq => new Promise((ok, erro) => {
   const h = crypto.createHash('sha256');
   fs.createReadStream(arq).on('data', c => h.update(c)).on('error', erro).on('end', () => ok(h.digest('hex')));
 });
-const gravarJSON = (arq, d) => fsp.writeFile(arq, JSON.stringify(d, null, 2), 'utf8');
+const gravarJSON = async (arq, d) => json.gravar(arq, d);
 
 // Define o alvo de um mod ja consultado: o lancamento estavel ou, se voce marcou o mod para seguir
 // pre-lancamentos (beta), o pre-lancamento mais novo. Nao consulta a rede.
@@ -81,7 +82,7 @@ async function backupBR({ pastaMods, pastaTrabalho, catalogo }, progresso = () =
   mods.conferirTrava(pastaMods, pastaTrabalho);
   const pasta = mods.destino(pastaTrabalho, 'Backups_PTBR', mods.carimbo());
   await fsp.mkdir(pasta, { recursive: true });
-  const manifesto = [];
+  const manifesto = [], falhas = [];
   for (let i = 0; i < catalogo.length; i++) {
     const mod = catalogo[i].mod, arq = path.join(pastaMods, mod);
     progresso({ atual: i + 1, total: catalogo.length, nome: mod });
@@ -98,11 +99,11 @@ async function backupBR({ pastaMods, pastaTrabalho, catalogo }, progresso = () =
         await fsp.writeFile(alvo, dados);
         manifesto.push({ mod, arquivo: n, sha256: sha256(dados) });
       }
-    } catch (_) { /* mod ilegivel: fica fora do backup e aparece na auditoria */ }
+    } catch (e) { falhas.push({ mod, erro: e.message }); }   // fica fora do backup: quem chama precisa avisar
     finally { if (z) z.fechar(); }
   }
   await gravarJSON(path.join(pasta, 'manifest.json'), manifesto);
-  return { pasta, arquivos: manifesto.length, mods: new Set(manifesto.map(m => m.mod)).size };
+  return { pasta, arquivos: manifesto.length, mods: new Set(manifesto.map(m => m.mod)).size, falhas };
 }
 
 // ---------- simulacao de atualizacao ----------
@@ -362,7 +363,7 @@ function textoPendentes(traducoes) {
 
 // ---------- instalacao (com backup) e voltar versao ----------
 const ARQ_HIST = pt => path.join(pt, 'Historico_instalacoes.json');
-const lerHistorico = async pt => { try { return JSON.parse(await fsp.readFile(ARQ_HIST(pt), 'utf8')); } catch (_) { return []; } };
+const lerHistorico = async pt => { const h = json.ler(ARQ_HIST(pt), []); return Array.isArray(h) ? h : []; };
 const nomeDoMod = mod => { const n = path.basename(String(mod)); if (n !== mod || !/\.zip$/i.test(n)) throw new Error('Nome de mod inválido: ' + mod); return n; };
 
 // Troca um ZIP na pasta de mods: copia para um temporario ao lado e renomeia por cima (a troca nunca fica pela metade).
