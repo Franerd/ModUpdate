@@ -148,5 +148,24 @@ const hash = f => ops.sha256Arquivo(f);
   assert.deepStrictEqual([sep.estavel.tag_name, sep.pre.tag_name], ['v0.10.0.8', 'v0.12.0.0']);
   const lin = () => ({ versaoLocal: '0.10.0.8', estavel: { tag: 'v0.10.0.8', asset: 'a.zip' }, pre: { tag: 'v0.12.0.0', asset: 'a.zip' } });
   assert.deepStrictEqual([ops.aplicarCanal(lin(), false).status, ops.aplicarCanal(lin(), true).status], ['em_dia', 'atualizacao']);
+  // ---------- dados do usuario: nada se perde em silencio ----------
+  fs.writeFileSync(path.join(pastaMods, 'FS25_Quebrado.zip'), 'isto nao e um zip');
+  const bk = await ops.backupBR({ pastaMods, pastaTrabalho: trabalho, catalogo: [...cat, { mod: 'FS25_Quebrado.zip' }] });
+  assert.deepStrictEqual([bk.arquivos, bk.falhas.map(f => f.mod)], [1, ['FS25_Quebrado.zip']]);
+
+  const json = require('../src/core/json'), arqJ = path.join(tmp, 'catalogo.json'), avisos = [];
+  json.gravar(arqJ, [1]); assert.deepStrictEqual(json.ler(arqJ, []), [1]);
+  fs.writeFileSync(arqJ, '[{"mod":"FS25_A.zi');   // gravacao interrompida
+  assert.deepStrictEqual([json.ler(arqJ, [], c => avisos.push(c)), json.ler(arqJ, [], c => avisos.push(c)), avisos.length], [[], [], 1]);
+  json.gravar(arqJ, []);
+  assert.strictEqual(fs.readFileSync(avisos[0], 'utf8'), '[{"mod":"FS25_A.zi');
+
+  const pv = path.join(tmp, 'versoes'); fs.mkdirSync(path.join(pv, '0.2.0'), { recursive: true });
+  const servidor = require('../servidor/versoes')({ pasta: pv, repo: 'a/b', token: () => null, log: () => {} });
+  fs.writeFileSync(path.join(pv, 'producao.json'), '{"atual":');
+  await assert.rejects(servidor.promover('v0.3.0'), /ilegível/); await assert.rejects(servidor.voltar(), /ilegível/);
+  assert.ok(fs.existsSync(path.join(pv, '0.2.0')));
+  fs.writeFileSync(path.join(pv, 'producao.json'), JSON.stringify({ atual: '0.3.0', anteriores: ['0.2.0'] }));
+  assert.deepStrictEqual((await servidor.voltar()).atual, '0.2.0'); assert.strictEqual(servidor.producao().atual, '0.2.0');
   console.log('nucleo: tudo certo');
 })().catch(e => { console.error('FALHOU:', e); process.exit(1); });
